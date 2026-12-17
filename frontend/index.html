@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VoiceChanger2 · 蓝牙通话实时变声桥接台</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Status Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <div>
+          <h1>VoiceChanger2</h1>
+          <p class="subtitle">默认边说边播（长句约 2.2s 自动分段 + 并行流式预合成）· 按住原声直通</p>
+        </div>
+      </div>
+
+      <div class="status-pills">
+        <span id="pill-mode" class="pill pill-ok">变声模式中</span>
+        <span id="pill-ws" class="pill pill-muted">WS 连接中...</span>
+        <span id="pill-pw" class="pill pill-muted">PipeWire 检测中</span>
+        <span id="pill-bt" class="pill pill-muted">蓝牙通话待机</span>
+        <span id="pill-hfp-warn" class="pill pill-warn hidden" title="请先运行 ./scripts/setup_bluetooth_hfp.sh 配置 WirePlumber HFP 角色">
+          未配置 HFP
+        </span>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="btn-rebind" class="btn btn-secondary" type="button">重新接管蓝牙路由</button>
+        <button id="btn-test-tone" class="btn btn-secondary" type="button">测试提示音</button>
+        <button id="btn-open-settings" class="btn btn-primary" type="button">设置</button>
+      </div>
+    </header>
+
+    <div id="toast-banner" class="toast hidden"></div>
+
+    <!-- Main 2-column Workspace -->
+    <main class="workspace">
+      <!-- Left: Audio Meters & Transcript Feed -->
+      <section class="panel panel-left">
+        <div class="meters-grid">
+          <div class="meter-card">
+            <div class="meter-header">
+              <div>
+                <span class="meter-title">来电声音（手机 → 电脑）</span>
+                <span id="caller-stream-tag" class="mini-tag">等待通话流</span>
+              </div>
+              <div class="meter-toggles">
+                <label class="toggle-chip" title="是否把手机来电声音实时转送到电脑耳机">
+                  <input id="chk-monitor-caller" type="checkbox" checked />
+                  <span>耳机监听</span>
+                </label>
+                <label class="toggle-chip" title="实验性：自动识别对方来电语音并显示在左侧气泡">
+                  <input id="chk-caller-asr" type="checkbox" />
+                  <span>来电转文字</span>
+                </label>
+              </div>
+            </div>
+            <div class="vu-track">
+              <div id="vu-caller" class="vu-fill vu-caller"></div>
+            </div>
+          </div>
+
+          <div class="meter-card">
+            <div class="meter-header">
+              <div>
+                <span class="meter-title">我的麦克风（电脑 → 变声 ASR）</span>
+                <span id="asr-stage-tag" class="mini-tag">自动检测中</span>
+              </div>
+              <div class="mode-switch" role="group" aria-label="语音采集触发方式">
+                <button class="mode-btn active" data-mode="vad" type="button">自动检测</button>
+                <button class="mode-btn" data-mode="ptt" type="button">按住说话</button>
+                <button class="mode-btn" data-mode="toggle" type="button">点击开关</button>
+              </div>
+            </div>
+            <div class="vu-track">
+              <div id="vu-mic" class="vu-fill vu-mic"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Volume & Voice Quick Bar -->
+        <div class="quick-audio-bar">
+          <div class="quick-vol-item">
+            <div class="quick-vol-head">
+              <label for="quick-phone-vol">发往手机音量（增益）</label>
+              <span id="lbl-quick-phone-vol" class="vol-badge">180%</span>
+            </div>
+            <input id="quick-phone-vol" type="range" min="50" max="300" step="10" value="180" />
+          </div>
+          <div class="quick-vol-item">
+            <div class="quick-vol-head">
+              <label class="toggle-chip">
+                <input id="quick-sidetone" type="checkbox" checked />
+                <span>己方 TTS 返听音量</span>
+              </label>
+              <span id="lbl-quick-sidetone-vol" class="vol-badge">50%</span>
+            </div>
+            <input id="quick-sidetone-vol" type="range" min="0" max="150" step="5" value="50" />
+          </div>
+          <div class="quick-vol-item quick-voice-item">
+            <label for="quick-voice-select">当前变声音色（Multilingual V2 跨语种统一）</label>
+            <select id="quick-voice-select"></select>
+          </div>
+        </div>
+
+        <div class="transcript-header">
+          <h2>通话与回复记录</h2>
+          <button id="btn-clear-chat" class="btn btn-ghost" type="button">清空记录</button>
+        </div>
+        <div id="chat-feed" class="chat-feed">
+          <div class="empty-state">
+            当前默认处于「边说边播变声模式」：长句说到约 2.2 秒会在换气停顿处（或最长 4.5 秒音谷处）自动分段识别并并行预合成 TTS，你继续往下说无需等待；按住大按钮或空格键可随时切换为原声直通。
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Bypass Hold, 2s Preview Countdown & Reply Composer -->
+      <section class="panel panel-right">
+        <div class="bypass-area">
+          <button id="btn-bypass" class="bypass-button" type="button">
+            <span class="ptt-icon">🛡️</span>
+            <span id="bypass-label" class="ptt-label">变声模式已开启 — 按住取消变声（空格键）</span>
+            <span id="bypass-sub" class="ptt-sub">按住期间切为原声直通，并自动中止待发预览；松开恢复变声</span>
+          </button>
+
+          <button id="btn-ptt" class="ptt-compact hidden" type="button">
+            <span id="ptt-label">点击或按住开始录音</span>
+          </button>
+        </div>
+
+        <!-- 2s Preview-Before-Send Countdown Banner -->
+        <div id="preview-banner" class="preview-banner hidden">
+          <div class="preview-top">
+            <span id="preview-badge" class="preview-badge">耳机预览中</span>
+            <span id="preview-countdown" class="preview-countdown">将在 2.0s 后发往手机</span>
+          </div>
+          <div id="preview-text" class="preview-text"></div>
+          <div class="preview-progress-track">
+            <div id="preview-progress-bar" class="preview-progress-bar"></div>
+          </div>
+          <div class="preview-actions">
+            <button id="btn-preview-send-now" class="btn btn-primary" type="button">跳过延时立即发送</button>
+            <button id="btn-preview-cancel" class="btn btn-danger" type="button">取消本次发送 (Esc)</button>
+          </div>
+        </div>
+
+        <div class="composer-box">
+          <div class="composer-top">
+            <label for="txt-composer">识别结果 / 待发送文本（可随时修改）</label>
+            <label class="toggle-chip" title="语音识别完成后，自动合成 TTS 流式发往手机">
+              <input id="chk-auto-send" type="checkbox" checked />
+              <span>自动识别后发送</span>
+            </label>
+          </div>
+          <textarea
+            id="txt-composer"
+            rows="4"
+            placeholder="对麦克风说话即可自动识别并流式发送；也可直接打字后按 Ctrl+Enter 发送给对方..."
+          ></textarea>
+          <div class="composer-actions">
+            <button id="btn-speak" class="btn btn-primary btn-lg" type="button">
+              发送到手机 (Ctrl+Enter)
+            </button>
+            <button id="btn-speak-immediate" class="btn btn-secondary" type="button">
+              直接发送
+            </button>
+            <button id="btn-stop-speak" class="btn btn-danger" type="button" disabled>
+              停止播报
+            </button>
+          </div>
+        </div>
+
+        <div class="quick-replies-box">
+          <div class="quick-header">
+            <span>快捷回复（点击进入预览发送）</span>
+          </div>
+          <div id="quick-replies" class="quick-chips"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Settings Modal / Drawer -->
+  <div id="settings-backdrop" class="modal-backdrop hidden">
+    <aside class="settings-drawer" role="dialog" aria-label="系统设置">
+      <div class="drawer-header">
+        <h2>音频、预览、ASR 与 TTS 设置</h2>
+        <div class="drawer-header-actions">
+          <button id="btn-refresh-devices" class="btn btn-secondary" type="button">刷新设备</button>
+          <button id="btn-close-settings" class="btn btn-ghost" type="button">关闭</button>
+        </div>
+      </div>
+
+      <form id="settings-form" class="drawer-body">
+        <fieldset class="settings-group">
+          <legend>发送前预览与延时</legend>
+          <div class="field-checks">
+            <label><input id="cfg-preview-before-send" type="checkbox" /> 发送前先在本地耳机预览</label>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="cfg-preview-delay">发送前预览延时 (秒)</label>
+              <input id="cfg-preview-delay" type="number" min="0" max="10" step="0.5" />
+            </div>
+            <div class="field">
+              <label for="cfg-preview-vol">本地预览音量 (<span id="lbl-preview-vol">80</span>%)</label>
+              <input id="cfg-preview-vol" type="range" min="0" max="100" step="5" />
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="settings-group">
+          <legend>音频设备与路由</legend>
+          <div class="field">
+            <label for="cfg-mic">电脑麦克风（采集你的语音 / 按住直通原声）</label>
+            <select id="cfg-mic"></select>
+          </div>
+          <div class="field">
+            <label for="cfg-headphone">耳机输出（听手机来电 &amp; 预览 TTS）</label>
+            <select id="cfg-headphone"></select>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="cfg-phone-vol">发往手机音量增益 (<span id="lbl-phone-vol">180</span>%)</label>
+              <input id="cfg-phone-vol" type="range" min="50" max="300" step="10" />
+            </div>
+            <div class="field">
+              <label for="cfg-caller-vol">来电监听音量 (<span id="lbl-caller-vol">100</span>%)</label>
+              <input id="cfg-caller-vol" type="range" min="0" max="150" step="5" />
+            </div>
+            <div class="field">
+              <label for="cfg-sidetone-vol">己方 TTS 返听音量 (<span id="lbl-sidetone-vol">50</span>%)</label>
+              <input id="cfg-sidetone-vol" type="range" min="0" max="150" step="5" />
+            </div>
+          </div>
+          <div class="field-checks">
+            <label><input id="cfg-sidetone" type="checkbox" /> 直接发送时耳机返听</label>
+            <label><input id="cfg-route-a2dp" type="checkbox" /> 同时接管蓝牙媒体音频 (A2DP)</label>
+            <label><input id="cfg-pause-mic-speaking" type="checkbox" /> 播报时暂停麦克风检测（仅外放防回声时勾选）</label>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="cfg-vad-threshold">底噪门限 (RMS)</label>
+              <input id="cfg-vad-threshold" type="number" min="0.001" max="0.3" step="0.001" />
+            </div>
+            <div class="field">
+              <label for="cfg-vad-prob">人声神经网络阈值 (Silero VAD)</label>
+              <input id="cfg-vad-prob" type="number" min="0.1" max="0.95" step="0.05" />
+            </div>
+            <div class="field">
+              <label for="cfg-vad-silence">句末停顿判定时长 (秒)</label>
+              <input id="cfg-vad-silence" type="number" min="0.15" max="3.0" step="0.05" />
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="cfg-chunk-soft">长句边说边播软切分 (秒，0=关闭)</label>
+              <input id="cfg-chunk-soft" type="number" min="0" max="15" step="0.2" />
+            </div>
+            <div class="field">
+              <label for="cfg-chunk-hard">最长连续切分 (秒，0=关闭)</label>
+              <input id="cfg-chunk-hard" type="number" min="0" max="20" step="0.5" />
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="settings-group">
+          <legend>语音识别 (ASR)</legend>
+          <div class="field">
+            <label for="cfg-asr-provider">识别引擎</label>
+            <select id="cfg-asr-provider">
+              <option value="sensevoice">本地 SenseVoice-Small（推荐 · 极速 ~120ms · 单语种中/日/英/韩/粤）</option>
+              <option value="qwen3_asr">本地 Qwen3-ASR-0.6B（LLM 多语种 · 句内中/日/英混说推荐 · 较慢）</option>
+              <option value="faster_whisper">本地 Faster-Whisper（99 种语言）</option>
+              <option value="openai_compatible">在线 OpenAI 兼容 API（如 gpt-4o-mini-transcribe / SiliconFlow）</option>
+            </select>
+          </div>
+          <div id="asr-sensevoice-fields">
+            <div class="field-checks">
+              <label><input id="cfg-sv-itn" type="checkbox" /> 自动添加标点与数字规整 (ITN)</label>
+            </div>
+            <p class="subtitle">原生支持中文 / 粤语 / 日语 / 英语 / 韩语（若同句高频混说多种语言，建议切换下方 Qwen3-ASR 或在线 gpt-4o-mini-transcribe）。</p>
+          </div>
+          <div id="asr-qwen3-fields" class="hidden">
+            <p class="subtitle">基于 Qwen3-0.6B LLM 解码，原生支持同一句话内中/日/英/韩/粤自由混说（首次加载需下载约 700MB int8 模型，CPU 推理较 SenseVoice 略慢）。</p>
+          </div>
+          <div id="asr-local-fields" class="hidden">
+            <div class="field-row">
+              <div class="field">
+                <label for="cfg-whisper-model">Whisper 模型</label>
+                <select id="cfg-whisper-model">
+                  <option value="tiny">tiny（最快）</option>
+                  <option value="base">base（推荐，均衡）</option>
+                  <option value="small">small（更准）</option>
+                  <option value="medium">medium（较慢）</option>
+                  <option value="large-v3">large-v3（高精度）</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="cfg-whisper-device">计算设备</label>
+                <select id="cfg-whisper-device">
+                  <option value="cpu">CPU (int8 · 最稳)</option>
+                  <option value="auto">自动探测</option>
+                  <option value="cuda">CUDA (需装 cuBLAS/cuDNN)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <div id="asr-api-fields" class="hidden">
+            <div class="field">
+              <label for="cfg-asr-api-preset">快速预设（一键填入接口与模型，填 Key 即用）</label>
+              <select id="cfg-asr-api-preset">
+                <option value="">-- 选择常用 ASR API 预设 --</option>
+                <option value="openai-mini">OpenAI gpt-4o-mini-transcribe（句内中/日/英混说极准）</option>
+                <option value="openai-4o">OpenAI gpt-4o-transcribe（高精度多语种）</option>
+                <option value="siliconflow">SiliconFlow SenseVoiceSmall（国内快速/低价）</option>
+                <option value="groq">Groq whisper-large-v3-turbo（极速云端）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cfg-asr-url">API Base URL</label>
+              <input id="cfg-asr-url" type="text" placeholder="https://api.siliconflow.cn/v1" />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="cfg-asr-key">API Key（留空保持原有密钥）</label>
+                <input id="cfg-asr-key" type="password" placeholder="sk-..." autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="cfg-asr-model">模型名称</label>
+                <input id="cfg-asr-model" type="text" placeholder="FunAudioLLM/SenseVoiceSmall" />
+              </div>
+            </div>
+          </div>
+          <div class="field">
+            <label for="cfg-whisper-lang">识别语言</label>
+            <select id="cfg-whisper-lang">
+              <option value="">自动检测（支持中/英/日/韩/粤等 99 种语言）</option>
+              <option value="zh">简体中文 (zh)</option>
+              <option value="zh-TW">繁體中文 (zh-TW)</option>
+              <option value="yue">粤语 (yue)</option>
+              <option value="en">英语 (en)</option>
+              <option value="ja">日语 (ja)</option>
+              <option value="ko">韩语 (ko)</option>
+              <option value="fr">法语 (fr)</option>
+              <option value="de">德语 (de)</option>
+              <option value="es">西班牙语 (es)</option>
+            </select>
+          </div>
+        </fieldset>
+
+        <fieldset class="settings-group">
+          <legend>语音合成 (TTS)</legend>
+          <div class="field">
+            <label for="cfg-tts-provider">合成引擎</label>
+            <select id="cfg-tts-provider">
+              <option value="edge_tts">Microsoft Edge-TTS（免费高拟真）</option>
+              <option value="openai_compatible">在线 OpenAI 兼容 TTS API</option>
+            </select>
+          </div>
+          <div id="tts-edge-fields">
+            <div class="field">
+              <label for="cfg-edge-voice">音色</label>
+              <select id="cfg-edge-voice"></select>
+            </div>
+            <div class="field-checks">
+              <label><input id="cfg-auto-match-voice" type="checkbox" /> 按识别语种自动匹配 TTS 音色</label>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="cfg-edge-rate">语速 (如 +0%, +15%, -10%)</label>
+                <input id="cfg-edge-rate" type="text" placeholder="+0%" />
+              </div>
+              <div class="field">
+                <label for="cfg-edge-pitch">音调 (如 +0Hz, +5Hz)</label>
+                <input id="cfg-edge-pitch" type="text" placeholder="+0Hz" />
+              </div>
+            </div>
+          </div>
+          <div id="tts-api-fields" class="hidden">
+            <div class="preset-row">
+              <button id="btn-preset-cosyvoice" class="btn btn-secondary" type="button">
+                填入硅基流动 CosyVoice2（超拟人）
+              </button>
+              <button id="btn-preset-openai" class="btn btn-secondary" type="button">
+                填入 OpenAI gpt-4o-mini-tts
+              </button>
+            </div>
+            <div class="field">
+              <label for="cfg-tts-url">API Base URL</label>
+              <input id="cfg-tts-url" type="text" placeholder="https://api.openai.com/v1" />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="cfg-tts-key">API Key（留空保持原有密钥）</label>
+                <input id="cfg-tts-key" type="password" placeholder="sk-..." autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="cfg-tts-model">模型 / 音色</label>
+                <div class="inline-pair">
+                  <input id="cfg-tts-model" type="text" placeholder="tts-1" />
+                  <input id="cfg-tts-voice" type="text" placeholder="alloy" />
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="field">
+            <label for="cfg-tts-pronunciation">TTS 发音纠错词典（每行一条 原文=读音，仅改朗读不改记录）</label>
+            <textarea id="cfg-tts-pronunciation" rows="3" placeholder="愛子=あいこ&#10;小笠原愛子=おがさわらあいこ"></textarea>
+          </div>
+        </fieldset>
+
+        <div class="drawer-footer">
+          <button id="btn-save-settings" class="btn btn-primary btn-lg" type="submit">保存设置并应用</button>
+        </div>
+      </form>
+    </aside>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
