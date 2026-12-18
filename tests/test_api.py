@@ -239,6 +239,30 @@ def test_bypass_start_cancels_preview_and_restores_vad(tmp_path, monkeypatch) ->
         assert len(calls["phone_pcm"]) == 0
 
 
+def test_bypass_toggle_endpoint(tmp_path, monkeypatch) -> None:
+    app, svc, _calls = _make_test_app(tmp_path, monkeypatch)
+    with TestClient(app) as client:
+        assert svc.bypass_active is False
+        assert svc.mic_capture.vad_enabled is True
+
+        # Toggle ON -> persistent raw-voice passthrough
+        t1 = client.post("/api/bypass/toggle")
+        assert t1.status_code == 200
+        assert t1.json()["bypass_active"] is True
+        assert svc.bypass_active is True
+        assert svc.mic_capture.vad_enabled is False
+
+        blocked = client.post("/api/speak", json={"text": "开关直通期间禁止TTS"})
+        assert blocked.status_code == 409
+
+        # Toggle OFF -> restore voice changer mode & VAD
+        t2 = client.post("/api/bypass/toggle")
+        assert t2.status_code == 200
+        assert t2.json()["bypass_active"] is False
+        assert svc.bypass_active is False
+        assert svc.mic_capture.vad_enabled is True
+
+
 def test_websocket_receives_initial_state(tmp_path, monkeypatch) -> None:
     app, _svc, _calls = _make_test_app(tmp_path, monkeypatch)
     with TestClient(app) as client:

@@ -14,7 +14,7 @@
         <span class="brand-dot"></span>
         <div>
           <h1>VoiceChanger2</h1>
-          <p class="subtitle">默认边说边播（长句约 2.2s 自动分段 + 并行流式预合成）· 按住原声直通</p>
+          <p class="subtitle">默认边说边播（长句约 3.5s 自动分段 + 并行流式预合成）· 支持总开关或按住空格原声直通</p>
         </div>
       </div>
 
@@ -113,18 +113,31 @@
         </div>
         <div id="chat-feed" class="chat-feed">
           <div class="empty-state">
-            当前默认处于「边说边播变声模式」：长句说到约 2.2 秒会在换气停顿处（或最长 4.5 秒音谷处）自动分段识别并并行预合成 TTS，你继续往下说无需等待；按住大按钮或空格键可随时切换为原声直通。
+            当前默认处于「边说边播变声模式」：长句说到约 3.5 秒会在自然停顿处（或最长 8.5 秒音谷处）自动分段识别并并行预合成 TTS，你继续往下说无需等待；如需全程原声通话可直接关闭右侧「变声总开关」，无需一直按住空格。
           </div>
         </div>
       </section>
 
-      <!-- Right: Bypass Hold, 2s Preview Countdown & Reply Composer -->
+      <!-- Right: Voice Changer Switch / Bypass, Preview Countdown & Reply Composer -->
       <section class="panel panel-right">
         <div class="bypass-area">
+          <div class="bypass-lock-bar" id="bypass-lock-bar">
+            <label class="switch-row" for="chk-voicechanger-enabled">
+              <span class="switch-text">
+                <strong id="switch-vc-title">变声总开关（已开启）</strong>
+                <small id="switch-vc-hint">关闭后持续保持原声直通，无需一直按住空格键</small>
+              </span>
+              <span class="switch-ctrl">
+                <input id="chk-voicechanger-enabled" type="checkbox" checked />
+                <span class="switch-slider"></span>
+              </span>
+            </label>
+          </div>
+
           <button id="btn-bypass" class="bypass-button" type="button">
             <span class="ptt-icon">🛡️</span>
-            <span id="bypass-label" class="ptt-label">变声模式已开启 — 按住取消变声（空格键）</span>
-            <span id="bypass-sub" class="ptt-sub">按住期间切为原声直通，并自动中止待发预览；松开恢复变声</span>
+            <span id="bypass-label" class="ptt-label">变声模式已开启 — 按住临时原声直通（空格键）</span>
+            <span id="bypass-sub" class="ptt-sub">按住期间临时直通原声，松开即恢复；需长时间原声请直接关闭上方总开关</span>
           </button>
 
           <button id="btn-ptt" class="ptt-compact hidden" type="button">

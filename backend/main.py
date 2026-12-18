@@ -323,7 +323,7 @@ class VoiceChangerService:
                         item.producer_task.cancel()
                     raise HTTPException(
                         status_code=409,
-                        detail="当前处于按住取消变声（原声直通）状态，松开后再发送 TTS",
+                        detail="当前处于原声直通（已暂停变声）状态，恢复变声后再发送 TTS",
                     )
                 msg = await self._play_tts_item(item)
                 if item.done_future is not None and not item.done_future.done():
@@ -546,6 +546,12 @@ class VoiceChangerService:
         await self.broadcast("bt_status", {"data": bt_status})
         return {"bypass_active": False, "bt_status": bt_status}
 
+    async def toggle_bypass(self) -> dict[str, Any]:
+        """Toggle persistent raw-voice passthrough (Voice Changer OFF/ON)."""
+        if self.bypass_active:
+            return await self.stop_bypass()
+        return await self.start_bypass()
+
     async def _play_tts_item(self, item: QueuedTTSItem) -> dict[str, Any]:
         async with self._speak_lock:
             await self._set_asr_status("synthesizing", "正在流式合成并播报...")
@@ -556,7 +562,7 @@ class VoiceChangerService:
                     await self._set_asr_status("idle", "")
                     raise HTTPException(
                         status_code=409,
-                        detail="当前处于按住取消变声（原声直通）状态，松开后再发送 TTS",
+                        detail="当前处于原声直通（已暂停变声）状态，恢复变声后再发送 TTS",
                     )
 
                 msg = await self._append_message("me", item.text)
@@ -858,6 +864,10 @@ def create_app(
     @fastapi_app.post("/api/bypass/stop")
     async def stop_bypass() -> dict[str, Any]:
         return await svc.stop_bypass()
+
+    @fastapi_app.post("/api/bypass/toggle")
+    async def toggle_bypass() -> dict[str, Any]:
+        return await svc.toggle_bypass()
 
     @fastapi_app.post("/api/preview/cancel")
     async def cancel_preview() -> dict[str, Any]:
