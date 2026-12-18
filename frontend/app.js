@@ -9,10 +9,12 @@
     isRecording: false,
     isSpeaking: false,
     bypassActive: false,
+    bypassLocked: false,
     pendingPreview: null,
     previewTimer: null,
     messages: [],
     spaceBypassHeld: false,
+    pointerBypassHeld: false,
     ws: null,
   };
 
@@ -78,6 +80,13 @@
           break;
         case "bypass":
           state.bypassActive = Boolean(msg.active);
+          if (!state.bypassActive) {
+            state.bypassLocked = false;
+            state.spaceBypassHeld = false;
+            state.pointerBypassHeld = false;
+          } else if (!state.spaceBypassHeld && !state.pointerBypassHeld) {
+            state.bypassLocked = true;
+          }
           renderBypassState();
           break;
         case "preview_pending":
@@ -131,6 +140,7 @@
     state.isRecording = Boolean(snap.is_recording);
     state.isSpeaking = Boolean(snap.is_speaking);
     state.bypassActive = Boolean(snap.bypass_active);
+    state.bypassLocked = Boolean(snap.bypass_active);
     state.messages = snap.messages || [];
 
     renderStatusPills();
@@ -204,19 +214,42 @@
     const btn = $("btn-bypass");
     const label = $("bypass-label");
     const sub = $("bypass-sub");
+    const lockBar = $("bypass-lock-bar");
+    const vcToggle = $("chk-voicechanger-enabled");
+    const vcTitle = $("switch-vc-title");
+    const vcHint = $("switch-vc-hint");
+
+    const locked = Boolean(state.bypassLocked && state.bypassActive);
+    vcToggle.checked = !state.bypassLocked;
+    lockBar.classList.toggle("bypass-locked", state.bypassLocked);
+
+    if (state.bypassLocked) {
+      vcTitle.textContent = "变声总开关（已关闭 · 原声直通中）";
+      vcHint.textContent = "当前持续原声直通，可自由切换窗口，无需按住空格";
+    } else {
+      vcTitle.textContent = "变声总开关（已开启）";
+      vcHint.textContent = "关闭后持续保持原声直通，无需一直按住空格键";
+    }
 
     if (state.bypassActive) {
-      modePill.textContent = "原声直通（已取消变声）";
-      modePill.className = "pill pill-bad";
       btn.classList.add("bypass-active");
-      label.textContent = "正在原声直通（已取消变声）— 松开恢复变声";
-      sub.textContent = "当前你的真实麦克风直接连通手机，不经过 ASR/TTS";
+      if (locked) {
+        modePill.textContent = "原声直通（已暂停变声）";
+        modePill.className = "pill pill-bad";
+        label.textContent = "原声直通已锁定 — 点击恢复变声模式";
+        sub.textContent = "当前你的真实麦克风持续直通手机（可切窗口），点击此按钮或打开上方总开关恢复变声";
+      } else {
+        modePill.textContent = "原声直通（临时按住）";
+        modePill.className = "pill pill-bad";
+        label.textContent = "正在临时原声直通 — 松开恢复变声";
+        sub.textContent = "当前你的真实麦克风直接连通手机，松开即恢复变声模式";
+      }
     } else {
       modePill.textContent = "变声模式中";
       modePill.className = "pill pill-ok";
       btn.classList.remove("bypass-active");
-      label.textContent = "变声模式已开启 — 按住取消变声（空格键）";
-      sub.textContent = "按住期间切为原声直通，并自动中止待发预览；松开恢复变声";
+      label.textContent = "变声模式已开启 — 按住临时原声直通（空格键）";
+      sub.textContent = "按住期间临时直通原声，松开即恢复；需长时间原声请直接关闭上方总开关";
     }
   }
 
@@ -534,14 +567,20 @@
       renderStatusPills();
     } catch (err) {
       state.bypassActive = false;
+      state.bypassLocked = false;
       renderBypassState();
       showToast(err.message, true);
     }
   }
 
   async function stopBypass() {
-    if (!state.bypassActive) return;
+    if (!state.bypassActive) {
+      state.bypassLocked = false;
+      renderBypassState();
+      return;
+    }
     state.bypassActive = false;
+    state.bypassLocked = false;
     renderBypassState();
     try {
       const res = await api("/api/bypass/stop", { method: "POST" });
@@ -622,15 +661,44 @@
     btn.onclick = () => updateConfigPartial({ capture_mode: btn.dataset.mode });
   });
 
-  // Hold-to-bypass button (mouse/touch)
+  // Persistent Voice Changer master toggle switch
+  $("chk-voicechanger-enabled").onchange = (e) => {
+    if (!e.target.checked) {
+      state.bypassLocked = true;
+      renderBypassState();
+      if (!state.bypassActive) {
+        startBypass();
+      }
+      showToast("已关闭变声总开关：当前持续原声直通");
+    } else {
+      state.bypassLocked = false;
+      state.spaceBypassHeld = false;
+      state.pointerBypassHeld = false;
+      stopBypass();
+      showToast("已开启变声模式");
+    }
+  };
+
+  // Hold-to-bypass button (mouse/touch) or one-click restore when locked
   const bypassBtn = $("btn-bypass");
   bypassBtn.addEventListener("pointerdown", (e) => {
     e.preventDefault();
+    if (state.bypassLocked) {
+      state.bypassLocked = false;
+      state.spaceBypassHeld = false;
+      state.pointerBypassHeld = false;
+      stopBypass();
+      return;
+    }
+    state.pointerBypassHeld = true;
     startBypass();
   });
   window.addEventListener("pointerup", () => {
-    if (state.bypassActive && !state.spaceBypassHeld) {
-      stopBypass();
+    if (state.pointerBypassHeld) {
+      state.pointerBypassHeld = false;
+      if (!state.bypassLocked && !state.spaceBypassHeld && state.bypassActive) {
+        stopBypass();
+      }
     }
     const mode = state.config ? state.config.capture_mode : "vad";
     if (mode === "ptt" && state.isRecording) {
@@ -638,12 +706,20 @@
     }
   });
   window.addEventListener("pointercancel", () => {
-    if (state.bypassActive) stopBypass();
+    if (state.pointerBypassHeld) {
+      state.pointerBypassHeld = false;
+      if (!state.bypassLocked && !state.spaceBypassHeld && state.bypassActive) {
+        stopBypass();
+      }
+    }
   });
   window.addEventListener("blur", () => {
-    if (state.spaceBypassHeld || state.bypassActive) {
+    if (state.spaceBypassHeld || state.pointerBypassHeld) {
       state.spaceBypassHeld = false;
-      stopBypass();
+      state.pointerBypassHeld = false;
+      if (!state.bypassLocked && state.bypassActive) {
+        stopBypass();
+      }
     }
   });
 
@@ -661,7 +737,7 @@
     }
   });
 
-  // Spacebar hold-to-bypass + Esc to cancel preview
+  // Spacebar hold-to-bypass (when not latched) + Esc to cancel preview
   window.addEventListener("keydown", (e) => {
     if (e.code === "Escape" && state.pendingPreview) {
       e.preventDefault();
@@ -671,6 +747,7 @@
     if (e.code === "Space" && !e.repeat) {
       const tag = (document.activeElement && document.activeElement.tagName) || "";
       if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
+      if (state.bypassLocked) return;
       e.preventDefault();
       state.spaceBypassHeld = true;
       startBypass();
@@ -680,7 +757,9 @@
   window.addEventListener("keyup", (e) => {
     if (e.code === "Space" && state.spaceBypassHeld) {
       state.spaceBypassHeld = false;
-      stopBypass();
+      if (!state.bypassLocked && !state.pointerBypassHeld && state.bypassActive) {
+        stopBypass();
+      }
     }
   });
 
